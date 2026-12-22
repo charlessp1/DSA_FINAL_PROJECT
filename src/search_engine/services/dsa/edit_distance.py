@@ -70,10 +70,10 @@ def levenshtein_distance(
 def damerau_levenshtein_distance(source: str, target: str) -> int:
     if source == target:
         return 0
+    if len(source) < len(target):
+        source, target = target, source
     m = len(source)
     n = len(target)
-    if m == 0:
-        return n
     if n == 0:
         return m
 

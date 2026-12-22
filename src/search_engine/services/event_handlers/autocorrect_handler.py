@@ -51,7 +51,7 @@ class AutocorrectAnalyzer:
 
                 if best_match is None and len(token) >= 5:
                     res_r2 = self._state.bk_tree.search(token, max_distance=2, limit=3)
-                    visited_for_token = res_r2.nodes_visited
+                    visited_for_token += res_r2.nodes_visited
                     best_match = res_r2.matches[0] if res_r2.matches else None
 
                 total_visited += visited_for_token

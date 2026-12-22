@@ -98,11 +98,19 @@ def test_prefix_trie_insert_and_autocomplete() -> None:
     suggestions = trie.suggest("netw", limit=5)
     assert suggestions == [("network", 7), ("networks", 7), ("networking", 1)]
 
+    # Verify best-first pruning respects frequency descending and alphabetical tie-breaks.
+    top2 = trie.suggest("net", limit=2)
+    assert top2 == [("network", 7), ("networks", 7)]
+    assert trie.suggest("net", limit=1) == [("network", 7)]
+    assert trie.suggest("missing", limit=5) == []
+
 
 def test_levenshtein_and_damerau_edit_distance() -> None:
     assert levenshtein_distance("algoritm", "algorithm") == 1
     assert levenshtein_distance("netwrok", "network") == 2
     assert damerau_levenshtein_distance("netwrok", "network") == 1
+    assert damerau_levenshtein_distance("ab", "abcdef") == 4
+    assert damerau_levenshtein_distance("abcdef", "ab") == 4
     assert levenshtein_distance("microcontroller", "stack", max_distance=2) > 2
 
 
@@ -139,3 +147,13 @@ def test_positional_inverted_index_two_pointer_bigram_adjacency() -> None:
     assert index.count_adjacent_bigram("doc_test.txt", "binary", "search") == 2
     assert index.count_adjacent_bigram("doc_test.txt", "search", "binary") == 1
     assert index.count_adjacent_bigram("doc_test.txt", "sorted", "tree") == 0
+
+    index.add_document(
+        doc_id="doc_a.txt",
+        title="Binary",
+        raw_content="Binary search note",
+    )
+    plist = index.get_posting_list("binary")
+    assert plist is not None
+    assert len(plist.iter_entries()) == 2
+    assert [e.doc_id for e in plist.entries()] == ["doc_a.txt", "doc_test.txt"]

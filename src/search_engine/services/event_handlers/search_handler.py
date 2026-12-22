@@ -15,6 +15,7 @@ from search_engine.datas.dtos.search_dtos import (
 from search_engine.datas.models.document_models import CorpusIndexState
 from search_engine.infrastructure.middleware.mediator import IRequestHandler
 from search_engine.infrastructure.security.error_handling import Result
+from search_engine.services.dsa.hash_table import CustomHashMap
 from search_engine.services.dsa.sorting import merge_sort
 from search_engine.services.event_handlers.autocorrect_handler import (
     AutocorrectAnalyzer,
@@ -124,11 +125,11 @@ class GetDocumentDetailHandler(
 
             query_tokens = self._state.tokenizer.tokenize(request.query)
             spans: list[tuple[int, int]] = []
-            seen_terms: set[str] = set()
+            seen_terms: CustomHashMap[str, bool] = CustomHashMap(initial_capacity=17)
             for tok in query_tokens:
                 if tok in seen_terms:
                     continue
-                seen_terms.add(tok)
+                seen_terms[tok] = True
                 plist = self._state.inverted_index.get_posting_list(tok)
                 if plist is not None:
                     entry = plist.get_posting(doc.doc_id)

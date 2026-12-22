@@ -12,7 +12,7 @@ from search_engine.infrastructure.security.error_handling import (
 class EngineSettings:
     environment: str = "Production"
     dataset_path: str | None = None
-    host: str = "0.0.0.0"
+    host: str = "127.0.0.1"
     port: int = 8080
     log_level: str = "INFO"
     enable_background_worker: bool = True
@@ -23,7 +23,7 @@ class EngineSettings:
     def from_env(cls) -> EngineSettings:
         env = os.environ.get("SEARCH_ENVIRONMENT", "Production")
         dataset_path = os.environ.get("SEARCH_DATASET_PATH") or None
-        host = os.environ.get("SEARCH_HOST", "0.0.0.0")
+        host = os.environ.get("SEARCH_HOST", "127.0.0.1")
         port_raw = os.environ.get("SEARCH_PORT", "8080")
         log_level = os.environ.get("SEARCH_LOG_LEVEL", "INFO").upper()
         enable_worker_raw = os.environ.get("SEARCH_ENABLE_WORKERS", "true").lower()

@@ -11,6 +11,8 @@ _FNV64_PRIME = 0x100000001B3
 _MASK64 = 0xFFFFFFFFFFFFFFFF
 
 _PRIME_CAPACITIES: tuple[int, ...] = (
+    5,
+    11,
     17,
     37,
     79,
