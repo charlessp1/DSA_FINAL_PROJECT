@@ -164,3 +164,13 @@ DSA-Final-Project/
 ├── run.bat
 └── run.sh
 ```
+
+## Team & Contributions
+
+| Member | Contributions |
+| :--- | :--- |
+| **Magat, Lenard** | Project lead; core data structures, ranking strategies, request pipeline, Docker setup, and GitHub Actions executable builds. |
+| **Calderon, Josiah D.** | Best-first `PrefixTrie` autocomplete using `subtree_max_freq` + `BinaryHeap`; lazy child-map allocation and smaller prime capacities (`CustomHashMap`, `PrefixTrie`, `BKTree`); `O(min(m, n))` Damerau-Levenshtein DP optimization; unsorted `PostingList.iter_entries()` and single-pass scoring breakdowns with unrounded `HybridPhraseRankingStrategy` boosts; BK-tree radius-2 `nodes_visited` fix; `CustomHashMap` deduplication and shared standard test-case definitions; web API input validation (`HTTP 400`), autocomplete race-condition/state fixes, safer default `127.0.0.1` bind host, and regression tests. |
+| **Malaya, Josther** | Group member *(see [docs/DOCUMENTATION_PAPER.md](docs/DOCUMENTATION_PAPER.md) for final role assignment)*. |
+| **Hernandez, Richter Ice** | Group member *(see [docs/DOCUMENTATION_PAPER.md](docs/DOCUMENTATION_PAPER.md) for final role assignment)*. |
+| **Esperanza, Charles** | Group member *(see [docs/DOCUMENTATION_PAPER.md](docs/DOCUMENTATION_PAPER.md) for final role assignment)*. |
