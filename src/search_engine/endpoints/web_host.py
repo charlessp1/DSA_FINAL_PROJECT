@@ -493,6 +493,10 @@ _WEB_HTML = """<!DOCTYPE html>
 let currentMode = 'TF_IDF';
 let acItems = [];
 let acIndex = -1;
+let acLastPrefix = '';
+let acLastMs = 0;
+let acSeq = 0;
+let acAbort = null;
 let lastQuery = '';
 let suggestedCorrection = '';
 let selectedDocId = null;
@@ -528,20 +532,36 @@ function clearSearch() {
 }
 
 function hideAc() {
+  if (acAbort) { acAbort.abort(); acAbort = null; }
+  acSeq += 1;
   acItems = [];
   acIndex = -1;
+  acLastPrefix = '';
+  acLastMs = 0;
   acDrop.style.display = 'none';
 }
 
 inputEl.addEventListener('input', async () => {
   const raw = inputEl.value;
   if (!raw || !/[a-zA-Z0-9]$/.test(raw)) { hideAc(); return; }
-  const res = await fetch('/api/autocomplete?q=' + encodeURIComponent(raw) + '&limit=8');
-  const data = await res.json();
-  if (!data.is_success || !data.value.suggestions.length) { hideAc(); return; }
-  acItems = data.value.suggestions;
-  acIndex = 0;
-  renderAc(data.value.active_prefix, data.value.latency_ms);
+  if (acAbort) acAbort.abort();
+  const seq = ++acSeq;
+  const controller = new AbortController();
+  acAbort = controller;
+  try {
+    const res = await fetch('/api/autocomplete?q=' + encodeURIComponent(raw) + '&limit=8', { signal: controller.signal });
+    const data = await res.json();
+    if (seq !== acSeq) return;
+    if (!data.is_success || !data.value.suggestions.length) { hideAc(); return; }
+    acItems = data.value.suggestions;
+    acIndex = 0;
+    acLastPrefix = data.value.active_prefix;
+    acLastMs = data.value.latency_ms;
+    renderAc(acLastPrefix, acLastMs);
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    hideAc();
+  }
 });
 
 function renderAc(prefix, ms) {
@@ -563,8 +583,8 @@ function pickAc(idx, runNow) {
 
 inputEl.addEventListener('keydown', (e) => {
   if (acItems.length) {
-    if (e.key === 'ArrowDown') { e.preventDefault(); acIndex = (acIndex + 1) % acItems.length; renderAc(inputEl.value, 0.05); return; }
-    if (e.key === 'ArrowUp') { e.preventDefault(); acIndex = (acIndex - 1 + acItems.length) % acItems.length; renderAc(inputEl.value, 0.05); return; }
+    if (e.key === 'ArrowDown') { e.preventDefault(); acIndex = (acIndex + 1) % acItems.length; renderAc(acLastPrefix, acLastMs); return; }
+    if (e.key === 'ArrowUp') { e.preventDefault(); acIndex = (acIndex - 1 + acItems.length) % acItems.length; renderAc(acLastPrefix, acLastMs); return; }
     if (e.key === 'Tab') { e.preventDefault(); pickAc(Math.max(0, acIndex), false); return; }
     if (e.key === 'Escape') { hideAc(); return; }
   }
@@ -589,7 +609,12 @@ async function executeSearch() {
 
   const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&mode=${currentMode}&page=1&pageSize=30`);
   const payload = await res.json();
-  if (!payload.is_success) return;
+  if (!payload.is_success) {
+    document.getElementById('acBanner').style.display = 'none';
+    document.getElementById('resultsMeta').textContent = `ERROR ${payload.status_code || 400}`;
+    document.getElementById('resultsList').innerHTML = `<div style="padding:24px;font-family:var(--mono);color:var(--red);">${escHtml(payload.error || 'Search request failed.')}</div>`;
+    return;
+  }
   const d = payload.value;
 
   const banner = document.getElementById('acBanner');
@@ -786,8 +811,19 @@ def create_http_handler(container: ApplicationContainer) -> type[BaseHTTPRequest
                         status=400,
                     )
                     return
-                page = int(params.get("page", ["1"])[0])
-                page_size = int(params.get("pageSize", ["20"])[0])
+                try:
+                    page = int(params.get("page", ["1"])[0])
+                    page_size = int(params.get("pageSize", ["20"])[0])
+                except ValueError:
+                    self._send_json(
+                        {
+                            "is_success": False,
+                            "status_code": 400,
+                            "error": "Query parameters 'page' and 'pageSize' must be integers.",
+                        },
+                        status=400,
+                    )
+                    return
                 res = container.mediator.send(
                     UnifiedSearchQuery(
                         SearchRequest(query=q, mode=mode, page=page, page_size=page_size)
@@ -798,7 +834,18 @@ def create_http_handler(container: ApplicationContainer) -> type[BaseHTTPRequest
 
             if path == "/api/autocomplete":
                 q = params.get("q", [""])[0]
-                limit = int(params.get("limit", ["8"])[0])
+                try:
+                    limit = int(params.get("limit", ["8"])[0])
+                except ValueError:
+                    self._send_json(
+                        {
+                            "is_success": False,
+                            "status_code": 400,
+                            "error": "Query parameter 'limit' must be an integer.",
+                        },
+                        status=400,
+                    )
+                    return
                 res = container.mediator.send(AutocompleteQuery(raw_input=q, limit=limit))
                 self._send_json(res, status=res.status_code)
                 return
@@ -813,7 +860,18 @@ def create_http_handler(container: ApplicationContainer) -> type[BaseHTTPRequest
                 doc_id = params.get("id", [""])[0]
                 q = params.get("q", [""])[0]
                 mode_raw = params.get("mode", ["TF_IDF"])[0].upper()
-                mode = RankingMode(mode_raw) if mode_raw in RankingMode.__members__ else RankingMode.TF_IDF
+                try:
+                    mode = RankingMode(mode_raw)
+                except ValueError:
+                    self._send_json(
+                        {
+                            "is_success": False,
+                            "status_code": 400,
+                            "error": f"Unknown mode {mode_raw}",
+                        },
+                        status=400,
+                    )
+                    return
                 res = container.mediator.send(
                     GetDocumentDetailQuery(doc_id=doc_id, query=q, mode=mode)
                 )

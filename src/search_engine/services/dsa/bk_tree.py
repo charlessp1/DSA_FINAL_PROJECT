@@ -31,7 +31,7 @@ class _BKNode:
     def __init__(self, word: str, frequency: int) -> None:
         self.word = word
         self.frequency = frequency
-        self.children: CustomHashMap[int, _BKNode] = CustomHashMap(initial_capacity=17)
+        self.children: CustomHashMap[int, _BKNode] | None = None
 
 
 class BKTree:
@@ -56,6 +56,11 @@ class BKTree:
             dist = levenshtein_distance(normalized, curr.word)
             if dist == 0:
                 curr.frequency += frequency
+                return
+            if curr.children is None:
+                curr.children = CustomHashMap(initial_capacity=5)
+                curr.children[dist] = _BKNode(normalized, frequency)
+                self._size += 1
                 return
             child = curr.children.get(dist)
             if child is None:
@@ -101,9 +106,10 @@ class BKTree:
                 low = 1
             high = d0 + max_distance
 
-            for edge_dist, child in node.children.items():
-                if low <= edge_dist <= high:
-                    stack.append(child)
+            if node.children is not None:
+                for edge_dist, child in node.children.items():
+                    if low <= edge_dist <= high:
+                        stack.append(child)
 
         ranked = BinaryHeap.top_k_smallest(
             candidates,
