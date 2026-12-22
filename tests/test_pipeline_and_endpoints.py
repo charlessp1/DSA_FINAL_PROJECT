@@ -102,8 +102,14 @@ def test_web_host_rest_api_and_html_integration() -> None:
         base = f"http://127.0.0.1:{port}"
 
         html = urllib.request.urlopen(f"{base}/", timeout=3).read().decode("utf-8")
-        assert "border-radius: 0 !important" in html
-        assert "DSA DOCUMENT SEARCH ENGINE" in html
+        assert "<title>Document Search</title>" in html
+        assert 'id="searchInput"' in html
+
+        docs_resp = json.loads(
+            urllib.request.urlopen(f"{base}/api/documents", timeout=3).read()
+        )
+        assert docs_resp["is_success"] is True
+        assert len(docs_resp["value"]) == 30
 
         health = json.loads(
             urllib.request.urlopen(f"{base}/api/health", timeout=3).read()
