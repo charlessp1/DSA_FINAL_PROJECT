@@ -490,9 +490,15 @@ _WEB_HTML = """<!DOCTYPE html>
 </div>
 
 <script>
+const AC_DEBOUNCE_MS = 260;
+const AC_MIN_PREFIX = 2;
 let currentMode = 'TF_IDF';
 let acItems = [];
 let acIndex = -1;
+let acActivePrefix = '';
+let acLatencyMs = 0;
+let acTimer = null;
+let acAbort = null;
 let lastQuery = '';
 let suggestedCorrection = '';
 let selectedDocId = null;
@@ -527,25 +533,72 @@ function clearSearch() {
   inputEl.focus();
 }
 
+function cancelAcPending() {
+  if (acTimer !== null) {
+    clearTimeout(acTimer);
+    acTimer = null;
+  }
+  if (acAbort !== null) {
+    acAbort.abort();
+    acAbort = null;
+  }
+}
+
 function hideAc() {
+  cancelAcPending();
   acItems = [];
   acIndex = -1;
   acDrop.style.display = 'none';
 }
 
-inputEl.addEventListener('input', async () => {
+inputEl.addEventListener('input', () => {
+  hideAc();
   const raw = inputEl.value;
-  if (!raw || !/[a-zA-Z0-9]$/.test(raw)) { hideAc(); return; }
-  const res = await fetch('/api/autocomplete?q=' + encodeURIComponent(raw) + '&limit=8');
-  const data = await res.json();
-  if (!data.is_success || !data.value.suggestions.length) { hideAc(); return; }
-  acItems = data.value.suggestions;
-  acIndex = 0;
-  renderAc(data.value.active_prefix, data.value.latency_ms);
+  const tailMatch = raw.match(/[a-zA-Z0-9]+$/);
+  if (!tailMatch || tailMatch[0].length < AC_MIN_PREFIX) {
+    return;
+  }
+
+  acTimer = setTimeout(async () => {
+    acTimer = null;
+    const currentRaw = inputEl.value;
+    const currentTail = currentRaw.match(/[a-zA-Z0-9]+$/);
+    if (!currentTail || currentTail[0].length < AC_MIN_PREFIX) {
+      hideAc();
+      return;
+    }
+
+    acAbort = new AbortController();
+    try {
+      const res = await fetch(
+        '/api/autocomplete?q=' + encodeURIComponent(currentRaw) + '&limit=8',
+        { signal: acAbort.signal }
+      );
+      const data = await res.json();
+      acAbort = null;
+      if (!data.is_success || !data.value.suggestions.length) {
+        hideAc();
+        return;
+      }
+      const suggestions = data.value.suggestions;
+      if (suggestions.length === 1 && suggestions[0].completed_query.toLowerCase() === currentRaw.toLowerCase()) {
+        hideAc();
+        return;
+      }
+      acItems = suggestions;
+      acIndex = 0;
+      acActivePrefix = data.value.active_prefix;
+      acLatencyMs = data.value.latency_ms;
+      renderAc();
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      hideAc();
+    }
+  }, AC_DEBOUNCE_MS);
 });
 
-function renderAc(prefix, ms) {
-  let html = `<div class="ac-head"><span>SUGGESTIONS FOR '${escHtml(prefix)}'</span><span style="color:var(--cyan)">${ms.toFixed(3)} ms · [TAB] COMPLETE</span></div>`;
+function renderAc() {
+  let html = `<div class="ac-head"><span>SUGGESTIONS FOR '${escHtml(acActivePrefix)}'</span><span style="color:var(--cyan)">${acLatencyMs.toFixed(3)} ms · [TAB] COMPLETE</span></div>`;
   acItems.forEach((it, idx) => {
     const cls = idx === acIndex ? 'ac-row selected' : 'ac-row';
     html += `<div class="${cls}" onmousedown="pickAc(${idx}, true)"><span>${escHtml(it.completed_query)}</span><span style="color:var(--ink-sec)">FREQ: ${it.frequency}</span></div>`;
@@ -563,8 +616,8 @@ function pickAc(idx, runNow) {
 
 inputEl.addEventListener('keydown', (e) => {
   if (acItems.length) {
-    if (e.key === 'ArrowDown') { e.preventDefault(); acIndex = (acIndex + 1) % acItems.length; renderAc(inputEl.value, 0.05); return; }
-    if (e.key === 'ArrowUp') { e.preventDefault(); acIndex = (acIndex - 1 + acItems.length) % acItems.length; renderAc(inputEl.value, 0.05); return; }
+    if (e.key === 'ArrowDown') { e.preventDefault(); acIndex = (acIndex + 1) % acItems.length; renderAc(); return; }
+    if (e.key === 'ArrowUp') { e.preventDefault(); acIndex = (acIndex - 1 + acItems.length) % acItems.length; renderAc(); return; }
     if (e.key === 'Tab') { e.preventDefault(); pickAc(Math.max(0, acIndex), false); return; }
     if (e.key === 'Escape') { hideAc(); return; }
   }

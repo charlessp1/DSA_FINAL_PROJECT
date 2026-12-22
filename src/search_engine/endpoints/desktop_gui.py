@@ -126,6 +126,10 @@ class SharpButton(tk.Frame):
 
 
 class SharpSearchApp:
+    AUTOCOMPLETE_DEBOUNCE_MS: int = 260
+    AUTOCOMPLETE_MIN_PREFIX_LEN: int = 2
+    AUTOCOMPLETE_MAX_ROWS: int = 8
+
     PRESET_QUERIES: tuple[str, ...] = (
         "dijkstra",
         "binary search",
@@ -161,7 +165,13 @@ class SharpSearchApp:
 
         self._ac_suggestions: list[AutocompleteSuggestionDTO] = []
         self._ac_selected_idx: int = -1
+        self._ac_active_prefix: str = ""
+        self._ac_latency_ms: float = 0.0
+        self._ac_after_id: str | None = None
+        self._ac_visible: bool = False
+        self._ac_rows: list[tuple[tk.Frame, tk.Frame, tk.Label, tk.Label]] = []
         self._suppress_autocomplete: bool = False
+        self._last_root_size: tuple[int, int] = (0, 0)
 
         stats_res = self._mediator.send(GetCorpusStatsQuery())
         self._stats: CorpusStatsDTO | None = stats_res.value if stats_res.is_success else None
@@ -315,9 +325,9 @@ class SharpSearchApp:
         )
         self._search_entry.bind(
             "<FocusOut>",
-            lambda _e: self._input_border.configure(highlightbackground=BORDER_STRONG),
+            self._on_entry_focus_out,
         )
-        self._search_entry.bind("<KeyRelease>", self._on_key_release)
+        self._query_var.trace_add("write", self._on_query_changed)
         self._search_entry.bind("<Down>", self._on_arrow_down)
         self._search_entry.bind("<Up>", self._on_arrow_up)
         self._search_entry.bind("<Tab>", self._on_tab_complete)
@@ -683,11 +693,73 @@ class SharpSearchApp:
             highlightthickness=1,
             highlightbackground=ACCENT_ORANGE,
         )
+        ac_head = tk.Frame(self._ac_dropdown, bg="#131923", padx=10, pady=4)
+        ac_head.pack(fill="x")
+        self._ac_head_left = tk.Label(
+            ac_head,
+            text="",
+            font=FONT_MONO_SMALL,
+            bg="#131923",
+            fg=INK_MUTED,
+        )
+        self._ac_head_left.pack(side="left")
+        self._ac_head_right = tk.Label(
+            ac_head,
+            text="",
+            font=FONT_MONO_SMALL,
+            bg="#131923",
+            fg=ACCENT_CYAN,
+        )
+        self._ac_head_right.pack(side="right")
+
+        for idx in range(self.AUTOCOMPLETE_MAX_ROWS):
+            row = tk.Frame(self._ac_dropdown, bg="#0D1117", cursor="hand2")
+            bar = tk.Frame(row, bg="#0D1117", width=3)
+            bar.pack(side="left", fill="y")
+            word_lbl = tk.Label(
+                row,
+                text="",
+                font=FONT_MONO,
+                bg="#0D1117",
+                fg=INK_PRIMARY,
+                padx=12,
+                pady=6,
+                anchor="w",
+                cursor="hand2",
+            )
+            word_lbl.pack(side="left", fill="x", expand=True)
+            freq_lbl = tk.Label(
+                row,
+                text="",
+                font=FONT_MONO_SMALL,
+                bg="#0D1117",
+                fg=INK_SECONDARY,
+                padx=12,
+                pady=6,
+                cursor="hand2",
+            )
+            freq_lbl.pack(side="right")
+            for w in (row, word_lbl, freq_lbl):
+                w.bind(
+                    "<Button-1>",
+                    lambda _e, row_idx=idx: self._on_autocomplete_row_click(row_idx),
+                )
+            self._ac_rows.append((row, bar, word_lbl, freq_lbl))
 
     def _bind_global_shortcuts(self) -> None:
         self._root.bind("<Control-k>", lambda _e: self._focus_search_box())
         self._root.bind("<Control-l>", lambda _e: self._focus_search_box())
         self._root.bind("<Button-1>", self._on_global_click)
+        self._root.bind("<Configure>", self._on_root_configure)
+
+    def _on_root_configure(self, event: Any) -> None:
+        if event.widget is not self._root:
+            return
+        size = (event.width, event.height)
+        if size != self._last_root_size:
+            self._last_root_size = size
+            if self._ac_visible:
+                self._hide_autocomplete()
 
     def _focus_search_box(self) -> str:
         self._search_entry.focus_set()
@@ -737,7 +809,9 @@ class SharpSearchApp:
         self._suppress_autocomplete = False
 
     def _clear_search(self) -> None:
+        self._suppress_autocomplete = True
         self._query_var.set("")
+        self._suppress_autocomplete = False
         self._hide_autocomplete()
         self._autocorrect_banner.pack_forget()
         self._current_hits = []
@@ -745,121 +819,154 @@ class SharpSearchApp:
         self._show_telemetry_overview()
         self._search_entry.focus_set()
 
-    def _on_key_release(self, event: Any) -> None:
+    def _on_entry_focus_out(self, _event: Any) -> None:
+        self._input_border.configure(highlightbackground=BORDER_STRONG)
+        self._cancel_autocomplete_timer()
+
+    @staticmethod
+    def _extract_trailing_prefix(raw: str) -> str:
+        if not raw or not raw[-1].isalnum():
+            return ""
+        idx = len(raw) - 1
+        while idx >= 0 and raw[idx].isalnum():
+            idx -= 1
+        return raw[idx + 1 :]
+
+    def _cancel_autocomplete_timer(self) -> None:
+        if self._ac_after_id is not None:
+            try:
+                self._root.after_cancel(self._ac_after_id)
+            except tk.TclError:
+                pass
+            self._ac_after_id = None
+
+    def _on_query_changed(self, *_args: Any) -> None:
         if self._suppress_autocomplete:
             return
-        if event.keysym in (
-            "Up",
-            "Down",
-            "Return",
-            "Escape",
-            "Tab",
-            "Shift_L",
-            "Shift_R",
-            "Control_L",
-            "Control_R",
-        ):
+        self._cancel_autocomplete_timer()
+        if self._ac_visible:
+            self._ac_suggestions = []
+            self._ac_selected_idx = -1
+            self._ac_dropdown.place_forget()
+            self._ac_visible = False
+
+        raw = self._query_var.get()
+        trailing = self._extract_trailing_prefix(raw)
+        if len(trailing) < self.AUTOCOMPLETE_MIN_PREFIX_LEN:
+            return
+        self._ac_after_id = self._root.after(
+            self.AUTOCOMPLETE_DEBOUNCE_MS,
+            self._run_debounced_autocomplete,
+        )
+
+    def _run_debounced_autocomplete(self) -> None:
+        self._ac_after_id = None
+        if self._suppress_autocomplete:
+            return
+        if self._root.winfo_viewable() and self._root.focus_get() is not self._search_entry:
             return
 
         raw = self._query_var.get()
-        res = self._mediator.send(AutocompleteQuery(raw_input=raw, limit=8))
+        trailing = self._extract_trailing_prefix(raw)
+        if len(trailing) < self.AUTOCOMPLETE_MIN_PREFIX_LEN:
+            self._hide_autocomplete()
+            return
+
+        res = self._mediator.send(
+            AutocompleteQuery(raw_input=raw, limit=self.AUTOCOMPLETE_MAX_ROWS)
+        )
         if not res.is_success or res.value is None or not res.value.suggestions:
             self._hide_autocomplete()
             return
 
-        self._ac_suggestions = list(res.value.suggestions)
+        suggestions = list(res.value.suggestions)
+        if (
+            len(suggestions) == 1
+            and suggestions[0].completed_query.lower() == raw.lower()
+        ):
+            self._hide_autocomplete()
+            return
+
+        self._ac_suggestions = suggestions
         self._ac_selected_idx = 0
-        self._render_autocomplete_dropdown(res.value.active_prefix, res.value.latency_ms)
+        self._ac_active_prefix = res.value.active_prefix
+        self._ac_latency_ms = res.value.latency_ms
+        self._render_autocomplete_dropdown()
 
-    def _render_autocomplete_dropdown(self, active_prefix: str, latency_ms: float) -> None:
-        for child in self._ac_dropdown.winfo_children():
-            child.destroy()
+    def _on_autocomplete_row_click(self, row_idx: int) -> None:
+        if 0 <= row_idx < len(self._ac_suggestions):
+            self._accept_autocomplete(self._ac_suggestions[row_idx], execute_now=True)
 
-        head = tk.Frame(self._ac_dropdown, bg="#131923", padx=10, pady=4)
-        head.pack(fill="x")
-        tk.Label(
-            head,
-            text=f"SUGGESTIONS FOR '{active_prefix}'",
-            font=FONT_MONO_SMALL,
-            bg="#131923",
-            fg=INK_MUTED,
-        ).pack(side="left")
-        tk.Label(
-            head,
-            text=f"{latency_ms:.3f} ms · [TAB] COMPLETE",
-            font=FONT_MONO_SMALL,
-            bg="#131923",
-            fg=ACCENT_CYAN,
-        ).pack(side="right")
+    def _render_autocomplete_dropdown(self) -> None:
+        self._ac_head_left.configure(
+            text=f"SUGGESTIONS FOR '{self._ac_active_prefix}'"
+        )
+        self._ac_head_right.configure(
+            text=f"{self._ac_latency_ms:.3f} ms · [TAB] COMPLETE"
+        )
 
-        for idx, item in enumerate(self._ac_suggestions):
-            selected = idx == self._ac_selected_idx
-            row_bg = BG_HOVER if selected else "#0D1117"
-            row = tk.Frame(self._ac_dropdown, bg=row_bg, cursor="hand2")
-            row.pack(fill="x")
+        count = len(self._ac_suggestions)
+        for idx, (row, _bar, word_lbl, freq_lbl) in enumerate(self._ac_rows):
+            if idx < count:
+                item = self._ac_suggestions[idx]
+                word_lbl.configure(text=item.completed_query)
+                freq_lbl.configure(text=f"FREQ: {item.frequency:>2d}")
+                if not row.winfo_ismapped():
+                    row.pack(fill="x")
+            else:
+                row.pack_forget()
 
-            bar_col = ACCENT_ORANGE if selected else "#0D1117"
-            tk.Frame(row, bg=bar_col, width=3).pack(side="left", fill="y")
+        self._refresh_autocomplete_highlight()
 
-            word_lbl = tk.Label(
-                row,
-                text=item.completed_query,
-                font=FONT_MONO_BOLD if selected else FONT_MONO,
-                bg=row_bg,
-                fg=ACCENT_ORANGE if selected else INK_PRIMARY,
-                padx=12,
-                pady=6,
-                anchor="w",
-                cursor="hand2",
-            )
-            word_lbl.pack(side="left", fill="x", expand=True)
-
-            freq_lbl = tk.Label(
-                row,
-                text=f"FREQ: {item.frequency:>2d}",
-                font=FONT_MONO_SMALL,
-                bg=row_bg,
-                fg=INK_SECONDARY,
-                padx=12,
-                pady=6,
-                cursor="hand2",
-            )
-            freq_lbl.pack(side="right")
-
-            for w in (row, word_lbl, freq_lbl):
-                w.bind(
-                    "<Button-1>",
-                    lambda _e, s=item: self._accept_autocomplete(s, execute_now=True),
-                )
-
-        self._root.update_idletasks()
+        bw = self._input_border.winfo_width()
+        if bw <= 1:
+            return
         bx = self._input_border.winfo_rootx() - self._root.winfo_rootx()
         by = (
             self._input_border.winfo_rooty()
             - self._root.winfo_rooty()
             + self._input_border.winfo_height()
         )
-        bw = self._input_border.winfo_width()
         self._ac_dropdown.place(x=bx, y=by, width=bw)
         self._ac_dropdown.lift()
+        self._ac_visible = True
+
+    def _refresh_autocomplete_highlight(self) -> None:
+        count = len(self._ac_suggestions)
+        for idx in range(count):
+            row, bar, word_lbl, freq_lbl = self._ac_rows[idx]
+            selected = idx == self._ac_selected_idx
+            row_bg = BG_HOVER if selected else "#0D1117"
+            bar_col = ACCENT_ORANGE if selected else "#0D1117"
+            row.configure(bg=row_bg)
+            bar.configure(bg=bar_col)
+            word_lbl.configure(
+                bg=row_bg,
+                fg=ACCENT_ORANGE if selected else INK_PRIMARY,
+                font=FONT_MONO_BOLD if selected else FONT_MONO,
+            )
+            freq_lbl.configure(bg=row_bg)
 
     def _hide_autocomplete(self) -> None:
+        self._cancel_autocomplete_timer()
         self._ac_suggestions = []
         self._ac_selected_idx = -1
-        self._ac_dropdown.place_forget()
+        if self._ac_visible:
+            self._ac_dropdown.place_forget()
+            self._ac_visible = False
 
     def _on_arrow_down(self, _event: Any) -> str | None:
-        if not self._ac_suggestions:
+        if not self._ac_visible or not self._ac_suggestions:
             return None
         self._ac_selected_idx = (self._ac_selected_idx + 1) % len(self._ac_suggestions)
-        self._render_autocomplete_dropdown(self._query_var.get().split()[-1], 0.05)
+        self._refresh_autocomplete_highlight()
         return "break"
 
     def _on_arrow_up(self, _event: Any) -> str | None:
-        if not self._ac_suggestions:
+        if not self._ac_visible or not self._ac_suggestions:
             return None
         self._ac_selected_idx = (self._ac_selected_idx - 1) % len(self._ac_suggestions)
-        self._render_autocomplete_dropdown(self._query_var.get().split()[-1], 0.05)
+        self._refresh_autocomplete_highlight()
         return "break"
 
     def _on_tab_complete(self, _event: Any) -> str:
