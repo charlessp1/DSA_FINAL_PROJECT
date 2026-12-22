@@ -8,7 +8,7 @@ class TrieNode:
     __slots__ = ("children", "word", "frequency", "subtree_max_freq")
 
     def __init__(self) -> None:
-        self.children: CustomHashMap[str, TrieNode] = CustomHashMap(initial_capacity=17)
+        self.children: CustomHashMap[str, TrieNode] | None = None
         self.word: str | None = None
         self.frequency: int = 0
         self.subtree_max_freq: int = 0
@@ -42,6 +42,8 @@ class PrefixTrie:
         path: list[TrieNode] = [node]
 
         for ch in normalized:
+            if node.children is None:
+                node.children = CustomHashMap(initial_capacity=5)
             nxt = node.children.get(ch)
             if nxt is None:
                 nxt = TrieNode()
@@ -76,6 +78,8 @@ class PrefixTrie:
     def _find_node(self, prefix: str) -> TrieNode | None:
         node = self._root
         for ch in prefix:
+            if node.children is None:
+                return None
             nxt = node.children.get(ch)
             if nxt is None:
                 return None
@@ -93,18 +97,40 @@ class PrefixTrie:
         if start_node is None:
             return []
 
-        candidates: list[tuple[str, int]] = []
-        stack: list[TrieNode] = [start_node]
-
-        while stack:
-            curr = stack.pop()
-            if curr.word is not None:
-                candidates.append((curr.word, curr.frequency))
-            for _, child in curr.children.items():
-                stack.append(child)
-
-        return BinaryHeap.top_k_smallest(
-            candidates,
-            k=limit,
-            key=lambda item: (-item[1], item[0]),
+        # Best-first search prioritized by subtree_max_freq using a min-heap on
+        # (-subtree_max_freq, seq), keeping only the best `limit` words in a
+        # bounded max-heap keyed by (-frequency, word).
+        seq = 0
+        frontier: BinaryHeap[tuple[int, TrieNode]] = BinaryHeap(
+            items=[(seq, start_node)],
+            key=lambda pair: (-pair[1].subtree_max_freq, pair[0]),
         )
+        top_k: BinaryHeap[tuple[str, int]] = BinaryHeap(
+            key=lambda item: (-item[1], item[0]),
+            max_heap=True,
+        )
+
+        while frontier:
+            _, curr = frontier.pop()
+            if len(top_k) == limit and curr.subtree_max_freq < -top_k.peek_key()[0]:
+                break
+
+            if curr.word is not None:
+                candidate = (curr.word, curr.frequency)
+                if len(top_k) < limit:
+                    top_k.push(candidate)
+                elif (-curr.frequency, curr.word) < top_k.peek_key():
+                    top_k.replace_root(candidate)
+
+            if curr.children is not None:
+                worst_freq = -top_k.peek_key()[0] if len(top_k) == limit else -1
+                for _, child in curr.children.items():
+                    if len(top_k) < limit or child.subtree_max_freq >= worst_freq:
+                        seq += 1
+                        frontier.push((seq, child))
+
+        ordered: list[tuple[str, int]] = []
+        while top_k:
+            ordered.append(top_k.pop())
+        ordered.reverse()
+        return ordered

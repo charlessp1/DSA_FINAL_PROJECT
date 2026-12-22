@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from search_engine.datas.dtos.search_dtos import RankingMode, SearchRequest
+from search_engine.services.event_handlers.search_handler import RunStandardSuiteHandler
 from search_engine.services.system_events.events import (
     AutocompleteQuery,
     AutocorrectQuery,
@@ -30,33 +31,7 @@ def test_corpus_dataset_invariants(container) -> None:
 
 @pytest.mark.parametrize(
     ("query", "expected_top1", "expected_other_top"),
-    [
-        (
-            "dijkstra",
-            "doc10_dijkstra_shortest_path.txt",
-            ("doc24_routing_protocols.txt", "doc06_heaps_priority_queues.txt"),
-        ),
-        (
-            "binary search",
-            "doc08_binary_search_algorithm.txt",
-            ("doc04_binary_search_trees.txt", "doc09_graph_traversal_bfs_dfs.txt"),
-        ),
-        (
-            "cache memory",
-            "doc15_cache_memory_hierarchy.txt",
-            ("doc20_virtual_memory_paging.txt", "doc14_cpu_architecture_pipelining.txt"),
-        ),
-        (
-            "inverted index",
-            "doc28_search_engines_inverted_index.txt",
-            ("doc03_hash_tables.txt", "doc27_relational_databases_sql.txt"),
-        ),
-        (
-            "microcontroller",
-            "doc13_microcontrollers_and_arduino.txt",
-            ("doc17_fpga_and_verilog.txt",),
-        ),
-    ],
+    RunStandardSuiteHandler.SEARCH_CASES,
 )
 def test_standard_search_and_ranking_queries(
     container,
@@ -76,12 +51,7 @@ def test_standard_search_and_ranking_queries(
 
 @pytest.mark.parametrize(
     ("prefix", "expected_suggestions"),
-    [
-        ("alg", ("algorithms", "algorithm", "algebra")),
-        ("bin", ("binary",)),
-        ("net", ("network", "networks", "networking")),
-        ("mem", ("memory", "memoization")),
-    ],
+    RunStandardSuiteHandler.AUTOCOMPLETE_CASES,
 )
 def test_standard_autocomplete_prefixes(
     container,
@@ -96,15 +66,7 @@ def test_standard_autocomplete_prefixes(
 
 @pytest.mark.parametrize(
     ("misspelled", "expected_correction", "expected_edit_distance"),
-    [
-        ("algoritm", "algorithm", 1),
-        ("dijksta", "dijkstra", 1),
-        ("binaary", "binary", 1),
-        ("microcontroler", "microcontroller", 1),
-        ("databse", "database", 1),
-        ("compilor", "compiler", 1),
-        ("netwrok", "network", 2),
-    ],
+    RunStandardSuiteHandler.AUTOCORRECT_CASES,
 )
 def test_standard_autocorrect_typos(
     container,

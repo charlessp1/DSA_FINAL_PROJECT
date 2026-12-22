@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
+import urllib.error
 import urllib.request
 
 from search_engine.datas.dtos.search_dtos import RankingMode, SearchRequest
@@ -54,6 +55,16 @@ def test_multi_word_autocomplete_and_autocorrect() -> None:
     assert search_res.is_success and search_res.value is not None
     assert search_res.value.autocorrect.has_correction is True
     assert search_res.value.autocorrect.suggested_query == "binary search"
+
+    # Radius-2 fallback must accumulate nodes visited from both r=1 and r=2 passes.
+    r1_only = container.state.bk_tree.search("netwrok", max_distance=1, limit=3).nodes_visited
+    r2_only = container.state.bk_tree.search("netwrok", max_distance=2, limit=3).nodes_visited
+    two_edit = container.mediator.send(
+        UnifiedSearchQuery(SearchRequest(query="netwrok"))
+    )
+    assert two_edit.is_success and two_edit.value is not None
+    assert two_edit.value.autocorrect.suggested_query == "network"
+    assert two_edit.value.autocorrect.total_nodes_visited == r1_only + r2_only
 
 
 def test_all_registered_ranking_strategies_and_document_detail() -> None:
@@ -118,6 +129,18 @@ def test_web_host_rest_api_and_html_integration() -> None:
         assert suite["is_success"] is True
         assert suite["value"]["all_passed"] is True
         assert suite["value"]["passed_count"] == 16
+
+        for bad_path in (
+            "/api/search?q=binary&page=abc",
+            "/api/search?q=binary&pageSize=xyz",
+            "/api/autocomplete?q=alg&limit=notanint",
+            "/api/document?id=doc10_dijkstra_shortest_path.txt&mode=INVALID",
+        ):
+            try:
+                urllib.request.urlopen(f"{base}{bad_path}", timeout=3)
+                raise AssertionError(f"Expected HTTP 400 for {bad_path}")
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 400
     finally:
         server.shutdown()
         server.server_close()

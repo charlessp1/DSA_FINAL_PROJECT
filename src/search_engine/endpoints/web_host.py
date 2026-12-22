@@ -497,6 +497,7 @@ let acItems = [];
 let acIndex = -1;
 let acActivePrefix = '';
 let acLatencyMs = 0;
+let acSeq = 0;
 let acTimer = null;
 let acAbort = null;
 let lastQuery = '';
@@ -546,8 +547,11 @@ function cancelAcPending() {
 
 function hideAc() {
   cancelAcPending();
+  acSeq += 1;
   acItems = [];
   acIndex = -1;
+  acActivePrefix = '';
+  acLatencyMs = 0;
   acDrop.style.display = 'none';
 }
 
@@ -559,6 +563,7 @@ inputEl.addEventListener('input', () => {
     return;
   }
 
+  const seq = acSeq;
   acTimer = setTimeout(async () => {
     acTimer = null;
     const currentRaw = inputEl.value;
@@ -568,13 +573,15 @@ inputEl.addEventListener('input', () => {
       return;
     }
 
-    acAbort = new AbortController();
+    const controller = new AbortController();
+    acAbort = controller;
     try {
       const res = await fetch(
         '/api/autocomplete?q=' + encodeURIComponent(currentRaw) + '&limit=8',
-        { signal: acAbort.signal }
+        { signal: controller.signal }
       );
       const data = await res.json();
+      if (seq !== acSeq) return;
       acAbort = null;
       if (!data.is_success || !data.value.suggestions.length) {
         hideAc();
@@ -642,7 +649,12 @@ async function executeSearch() {
 
   const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&mode=${currentMode}&page=1&pageSize=30`);
   const payload = await res.json();
-  if (!payload.is_success) return;
+  if (!payload.is_success) {
+    document.getElementById('acBanner').style.display = 'none';
+    document.getElementById('resultsMeta').textContent = `ERROR ${payload.status_code || 400}`;
+    document.getElementById('resultsList').innerHTML = `<div style="padding:24px;font-family:var(--mono);color:var(--red);">${escHtml(payload.error || 'Search request failed.')}</div>`;
+    return;
+  }
   const d = payload.value;
 
   const banner = document.getElementById('acBanner');
@@ -839,8 +851,19 @@ def create_http_handler(container: ApplicationContainer) -> type[BaseHTTPRequest
                         status=400,
                     )
                     return
-                page = int(params.get("page", ["1"])[0])
-                page_size = int(params.get("pageSize", ["20"])[0])
+                try:
+                    page = int(params.get("page", ["1"])[0])
+                    page_size = int(params.get("pageSize", ["20"])[0])
+                except ValueError:
+                    self._send_json(
+                        {
+                            "is_success": False,
+                            "status_code": 400,
+                            "error": "Query parameters 'page' and 'pageSize' must be integers.",
+                        },
+                        status=400,
+                    )
+                    return
                 res = container.mediator.send(
                     UnifiedSearchQuery(
                         SearchRequest(query=q, mode=mode, page=page, page_size=page_size)
@@ -851,7 +874,18 @@ def create_http_handler(container: ApplicationContainer) -> type[BaseHTTPRequest
 
             if path == "/api/autocomplete":
                 q = params.get("q", [""])[0]
-                limit = int(params.get("limit", ["8"])[0])
+                try:
+                    limit = int(params.get("limit", ["8"])[0])
+                except ValueError:
+                    self._send_json(
+                        {
+                            "is_success": False,
+                            "status_code": 400,
+                            "error": "Query parameter 'limit' must be an integer.",
+                        },
+                        status=400,
+                    )
+                    return
                 res = container.mediator.send(AutocompleteQuery(raw_input=q, limit=limit))
                 self._send_json(res, status=res.status_code)
                 return
@@ -866,7 +900,18 @@ def create_http_handler(container: ApplicationContainer) -> type[BaseHTTPRequest
                 doc_id = params.get("id", [""])[0]
                 q = params.get("q", [""])[0]
                 mode_raw = params.get("mode", ["TF_IDF"])[0].upper()
-                mode = RankingMode(mode_raw) if mode_raw in RankingMode.__members__ else RankingMode.TF_IDF
+                try:
+                    mode = RankingMode(mode_raw)
+                except ValueError:
+                    self._send_json(
+                        {
+                            "is_success": False,
+                            "status_code": 400,
+                            "error": f"Unknown mode {mode_raw}",
+                        },
+                        status=400,
+                    )
+                    return
                 res = container.mediator.send(
                     GetDocumentDetailQuery(doc_id=doc_id, query=q, mode=mode)
                 )

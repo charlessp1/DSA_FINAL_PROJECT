@@ -50,9 +50,12 @@ class PostingList:
     def get_posting(self, doc_id: str) -> PostingEntry | None:
         return self._postings_by_doc.get(doc_id)
 
+    def iter_entries(self) -> list[PostingEntry]:
+        return [entry for _, entry in self._postings_by_doc.items()]
+
     def entries(self) -> list[PostingEntry]:
         return merge_sort(
-            (entry for _, entry in self._postings_by_doc.items()),
+            self.iter_entries(),
             key=lambda e: e.doc_id,
         )
 

@@ -127,13 +127,16 @@ class NormalizedTfIdfRankingStrategy(IRankingStrategy):
             )
         return tuple(contributions)
 
-    def rank_documents(
+    def _score_documents(
         self,
         query_tokens: list[str],
         index: PositionalInvertedIndex,
-    ) -> list[SearchHitDTO]:
+    ) -> tuple[
+        list[tuple[str, float, list[str], list[tuple[int, int]], list[TermContributionDTO]]],
+        int,
+    ]:
         if not query_tokens or index.document_count == 0:
-            return []
+            return [], 0
 
         unique_terms, q_counts = _dedupe_preserve_order(query_tokens)
         total_docs = index.document_count
@@ -143,6 +146,9 @@ class NormalizedTfIdfRankingStrategy(IRankingStrategy):
             initial_capacity=79
         )
         doc_spans: CustomHashMap[str, list[tuple[int, int]]] = CustomHashMap(
+            initial_capacity=79
+        )
+        doc_breakdowns: CustomHashMap[str, list[TermContributionDTO]] = CustomHashMap(
             initial_capacity=79
         )
 
@@ -155,13 +161,24 @@ class NormalizedTfIdfRankingStrategy(IRankingStrategy):
             idf = math.log(total_docs / df)
             q_mult = q_counts.get(term) or 1
 
-            for entry in plist.entries():
+            for entry in plist.iter_entries():
                 doc_meta = index.get_document(entry.doc_id)
                 if doc_meta is None or doc_meta.token_count == 0:
                     continue
 
                 norm_tf = entry.term_frequency / doc_meta.token_count
                 delta = q_mult * norm_tf * idf
+
+                contrib = TermContributionDTO(
+                    term=term,
+                    term_frequency=entry.term_frequency,
+                    title_frequency=entry.title_frequency,
+                    normalized_tf=round(norm_tf, 6),
+                    document_frequency=df,
+                    idf=round(idf, 6),
+                    term_score=round(delta, 6),
+                    positions=entry.positions,
+                )
 
                 prev_score = doc_scores.get(entry.doc_id)
                 doc_scores[entry.doc_id] = (prev_score + delta) if prev_score is not None else delta
@@ -170,28 +187,48 @@ class NormalizedTfIdfRankingStrategy(IRankingStrategy):
                 if matched is None:
                     doc_matched_terms[entry.doc_id] = [term]
                     doc_spans[entry.doc_id] = list(entry.char_spans)
+                    doc_breakdowns[entry.doc_id] = [contrib]
                 else:
                     matched.append(term)
                     doc_spans[entry.doc_id].extend(entry.char_spans)
+                    doc_breakdowns[entry.doc_id].append(contrib)
 
-        raw_candidates: list[tuple[str, float, int]] = [
-            (doc_id, score, len(doc_matched_terms[doc_id]))
+        raw_candidates = [
+            (
+                doc_id,
+                score,
+                doc_matched_terms[doc_id],
+                doc_spans[doc_id],
+                doc_breakdowns[doc_id],
+            )
             for doc_id, score in doc_scores.items()
             if score > 0.0
         ]
+        return raw_candidates, len(unique_terms)
+
+    def rank_documents(
+        self,
+        query_tokens: list[str],
+        index: PositionalInvertedIndex,
+    ) -> list[SearchHitDTO]:
+        raw_candidates, query_term_count = self._score_documents(query_tokens, index)
+        if not raw_candidates:
+            return []
+
         ordered = merge_sort(
             raw_candidates,
-            key=lambda item: (-round(item[1], 12), -item[2], item[0]),
+            key=lambda item: (-round(item[1], 12), -len(item[2]), item[0]),
         )
 
         hits: list[SearchHitDTO] = []
-        for rank_idx, (doc_id, score, _) in enumerate(ordered, start=1):
+        for rank_idx, (doc_id, score, matched_terms, raw_spans, breakdown) in enumerate(
+            ordered, start=1
+        ):
             doc_meta = index.get_document(doc_id)
             if doc_meta is None:
                 continue
-            spans = merge_sort(doc_spans[doc_id], key=lambda sp: sp[0])
+            spans = merge_sort(raw_spans, key=lambda sp: sp[0])
             snippet = self._snippets.build_snippet(doc_meta.raw_content, spans)
-            breakdown = self.explain_document(doc_id, query_tokens, index)
 
             hits.append(
                 SearchHitDTO(
@@ -199,11 +236,11 @@ class NormalizedTfIdfRankingStrategy(IRankingStrategy):
                     doc_id=doc_id,
                     title=doc_meta.title,
                     score=round(score, 6),
-                    matched_terms=tuple(doc_matched_terms[doc_id]),
-                    query_term_count=len(unique_terms),
+                    matched_terms=tuple(matched_terms),
+                    query_term_count=query_term_count,
                     token_count=doc_meta.token_count,
                     snippet=snippet,
-                    term_breakdown=breakdown,
+                    term_breakdown=tuple(breakdown),
                 )
             )
 
@@ -289,21 +326,36 @@ class OkapiBm25RankingStrategy(IRankingStrategy):
         doc_spans: CustomHashMap[str, list[tuple[int, int]]] = CustomHashMap(
             initial_capacity=79
         )
+        doc_breakdowns: CustomHashMap[str, list[TermContributionDTO]] = CustomHashMap(
+            initial_capacity=79
+        )
 
         for term in unique_terms:
             plist = index.get_posting_list(term)
             if plist is None or plist.document_frequency == 0:
                 continue
-            idf = self._bm25_idf(total_docs, plist.document_frequency)
+            df = plist.document_frequency
+            idf = self._bm25_idf(total_docs, df)
 
-            for entry in plist.entries():
+            for entry in plist.iter_entries():
                 doc_meta = index.get_document(entry.doc_id)
-                if doc_meta is None:
+                if doc_meta is None or doc_meta.token_count == 0:
                     continue
                 dl = doc_meta.token_count
                 tf = entry.term_frequency
                 denom = tf + self._k1 * (1.0 - self._b + self._b * (dl / avgdl))
                 delta = idf * ((tf * (self._k1 + 1.0)) / denom)
+
+                contrib = TermContributionDTO(
+                    term=term,
+                    term_frequency=tf,
+                    title_frequency=entry.title_frequency,
+                    normalized_tf=round(tf / dl, 6),
+                    document_frequency=df,
+                    idf=round(idf, 6),
+                    term_score=round(delta, 6),
+                    positions=entry.positions,
+                )
 
                 prev = doc_scores.get(entry.doc_id)
                 doc_scores[entry.doc_id] = (prev + delta) if prev is not None else delta
@@ -312,9 +364,11 @@ class OkapiBm25RankingStrategy(IRankingStrategy):
                 if matched is None:
                     doc_matched[entry.doc_id] = [term]
                     doc_spans[entry.doc_id] = list(entry.char_spans)
+                    doc_breakdowns[entry.doc_id] = [contrib]
                 else:
                     matched.append(term)
                     doc_spans[entry.doc_id].extend(entry.char_spans)
+                    doc_breakdowns[entry.doc_id].append(contrib)
 
         candidates = [
             (doc_id, score, len(doc_matched[doc_id]))
@@ -342,7 +396,7 @@ class OkapiBm25RankingStrategy(IRankingStrategy):
                     query_term_count=len(unique_terms),
                     token_count=doc_meta.token_count,
                     snippet=self._snippets.build_snippet(doc_meta.raw_content, spans),
-                    term_breakdown=self.explain_document(doc_id, query_tokens, index),
+                    term_breakdown=tuple(doc_breakdowns[doc_id]),
                 )
             )
         return hits
@@ -350,7 +404,8 @@ class OkapiBm25RankingStrategy(IRankingStrategy):
 
 class HybridPhraseRankingStrategy(IRankingStrategy):
     def __init__(self, snippet_generator: ISnippetGenerator | None = None) -> None:
-        self._base = NormalizedTfIdfRankingStrategy(snippet_generator)
+        self._snippets = snippet_generator or WindowSnippetGenerator()
+        self._base = NormalizedTfIdfRankingStrategy(self._snippets)
 
     @property
     def mode(self) -> RankingMode:
@@ -369,39 +424,58 @@ class HybridPhraseRankingStrategy(IRankingStrategy):
         query_tokens: list[str],
         index: PositionalInvertedIndex,
     ) -> list[SearchHitDTO]:
-        base_hits = self._base.rank_documents(query_tokens, index)
-        if not base_hits:
+        raw_candidates, query_term_count = self._base._score_documents(
+            query_tokens, index
+        )
+        if not raw_candidates:
             return []
 
-        boosted: list[tuple[SearchHitDTO, float]] = []
-        for hit in base_hits:
+        boosted: list[
+            tuple[
+                str,
+                float,
+                list[str],
+                list[tuple[int, int]],
+                list[TermContributionDTO],
+            ]
+        ] = []
+        for doc_id, raw_score, matched_terms, raw_spans, breakdown in raw_candidates:
             phrase_hits = 0
             for idx in range(len(query_tokens) - 1):
                 phrase_hits += index.count_adjacent_bigram(
-                    hit.doc_id, query_tokens[idx], query_tokens[idx + 1]
+                    doc_id, query_tokens[idx], query_tokens[idx + 1]
                 )
-            title_hits = sum(t.title_frequency for t in hit.term_breakdown)
+            title_hits = sum(t.title_frequency for t in breakdown)
             multiplier = 1.0 + (0.18 * phrase_hits) + (0.08 * title_hits)
-            boosted.append((hit, hit.score * multiplier))
+            boosted.append(
+                (doc_id, raw_score * multiplier, matched_terms, raw_spans, breakdown)
+            )
 
         ordered = merge_sort(
             boosted,
-            key=lambda pair: (-round(pair[1], 12), -len(pair[0].matched_terms), pair[0].doc_id),
+            key=lambda item: (-round(item[1], 12), -len(item[2]), item[0]),
         )
 
         final_hits: list[SearchHitDTO] = []
-        for rank_idx, (hit, new_score) in enumerate(ordered, start=1):
+        for rank_idx, (doc_id, new_score, matched_terms, raw_spans, breakdown) in enumerate(
+            ordered, start=1
+        ):
+            doc_meta = index.get_document(doc_id)
+            if doc_meta is None:
+                continue
+            spans = merge_sort(raw_spans, key=lambda sp: sp[0])
+            snippet = self._snippets.build_snippet(doc_meta.raw_content, spans)
             final_hits.append(
                 SearchHitDTO(
                     rank=rank_idx,
-                    doc_id=hit.doc_id,
-                    title=hit.title,
+                    doc_id=doc_id,
+                    title=doc_meta.title,
                     score=round(new_score, 6),
-                    matched_terms=hit.matched_terms,
-                    query_term_count=hit.query_term_count,
-                    token_count=hit.token_count,
-                    snippet=hit.snippet,
-                    term_breakdown=hit.term_breakdown,
+                    matched_terms=tuple(matched_terms),
+                    query_term_count=query_term_count,
+                    token_count=doc_meta.token_count,
+                    snippet=snippet,
+                    term_breakdown=tuple(breakdown),
                 )
             )
         return final_hits
